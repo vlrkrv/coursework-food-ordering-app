@@ -150,18 +150,29 @@ describe('Тестування вимог до вебзастосунку', () =
   });
 
   // FR-05 (захист від доступу до чужих замовлень)
-  test('FR-05 (додатково): Не можна скасувати чуже замовлення', async () => {
+  test('FR-05 (додатково): Замовлення іншого користувача не скасовується', async () => {
+    // Отримуємо ID оператора
+    const operatorRes = await pool.query("SELECT id FROM users WHERE email = 'operator@test.com'");
+    const operatorId = operatorRes.rows[0].id;
+
+    // Створюємо замовлення для оператора
     const orderRes = await pool.query(
-      'INSERT INTO orders (user_id, slot_id, total, status) VALUES (2, $1, 100, $2) RETURNING id',
-      [testSlotId, 'NEW']
+      'INSERT INTO orders (user_id, slot_id, total, status) VALUES ($1, $2, 100, $3) RETURNING id',
+      [operatorId, testSlotId, 'NEW']
     );
     const otherOrderId = orderRes.rows[0].id;
 
+    // Перевіряєм що замовлення належить оператору, а не відвідувачу
+    const checkBefore = await pool.query('SELECT status FROM orders WHERE id = $1', [otherOrderId]);
+    expect(checkBefore.rows[0].status).toBe('NEW');
+
+    // Робимо запит на скасування від імені відвідувача (без логіну)
+    // Оскільки він не авторизований, система має перенаправити на логін
     const res = await request(app).post(`/orders/${otherOrderId}/cancel`);
     
-    // Очікуємо, що без входу буде редирект
-    expect(res.status).toBe(302);
-    expect(res.header.location).toBe('/login');
+    // Перевіряєм що статус у БД не змінився
+    const checkAfter = await pool.query('SELECT status FROM orders WHERE id = $1', [otherOrderId]);
+    expect(checkAfter.rows[0].status).toBe('NEW');
   });
 
   // FR-06

@@ -16,35 +16,37 @@ async function getAvailableSlots() {
   );
 
   const now = new Date();
-  // Отримуємо поточний час у форматі "ГГ:ХХ"
   const currentTime = now.getHours().toString().padStart(2, '0') + ':' + 
                       now.getMinutes().toString().padStart(2, '0');
   
-  // Отримуємо сьогоднішню дату у форматі "РРРР-ММ-ДД"
   const today = now.getFullYear() + '-' + 
                 (now.getMonth() + 1).toString().padStart(2, '0') + '-' + 
                 now.getDate().toString().padStart(2, '0');
 
-  // Фільтруємо слоти
   return slotsRes.rows.filter(slot => {
     const d = new Date(slot.date);
     const slotDate = d.getFullYear() + '-' +
                      (d.getMonth() + 1).toString().padStart(2, '0') + '-' +
                      d.getDate().toString().padStart(2, '0');
     
-    if (slotDate > today) return true; // Майбутні дні залишаємо
-    if (slotDate === today) {
-      return slot.start_time > currentTime; // Сьогодні тільки майбутні години
-    }
-    return false; // Минулі дні відкидаємо
+    if (slotDate > today) return true;
+    if (slotDate === today) return slot.start_time > currentTime;
+    return false;
   });
 }
 
-// Сторінка оформлення (вибір слота)
+// Сторінка оформлення
 router.get('/checkout', requireAuth, async (req, res) => {
   try {
+    // Генеруємо токен
     const token = crypto.randomBytes(16).toString('hex');
-    req.session.checkoutToken = token;
+    
+    // Видаляємо старі токени цього користувача, щоб не засмічувати БД
+    await pool.query('DELETE FROM idempotency_keys WHERE user_id = $1', [req.session.user.id]);
+    
+    // ЗБЕРІГАЄМО ТОКЕН У БАЗІ ДАНИХ
+    await pool.query('INSERT INTO idempotency_keys (user_id, token) VALUES ($1, $2)', [req.session.user.id, token]);
+    
     const validSlots = await getAvailableSlots();
     
     res.render('checkout', { slots: validSlots, error: null, token });
@@ -59,10 +61,23 @@ router.post('/create', requireAuth, async (req, res) => {
   const { slotId, token } = req.body;
   const cart = req.session.cart || [];
   
-  if (!token || token !== req.session.checkoutToken) {
-    return res.redirect('/orders/my');
+  // Перевіряєм токен у бд
+  try {
+    const tokenRes = await pool.query(
+      'SELECT * FROM idempotency_keys WHERE token = $1 AND user_id = $2', 
+      [token, req.session.user.id]
+    );
+
+    if (tokenRes.rows.length === 0) {
+      return res.redirect('/orders/my'); // Токен недійсний, вже використаний або чужий
+    }
+
+    // Видаляємо токен, щоб він не спрацював вдруге
+    await pool.query('DELETE FROM idempotency_keys WHERE token = $1', [token]);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).send('Помилка перевірки токена');
   }
-  req.session.checkoutToken = null;
 
   if (cart.length === 0) return res.redirect('/cart');
 
@@ -72,9 +87,12 @@ router.post('/create', requireAuth, async (req, res) => {
     res.redirect('/orders/my?success=1');
   } catch (err) {
     console.error(err);
+    
     const validSlots = await getAvailableSlots();
+    
+    // Генеруємо новий токен для повторної спроби
     const newToken = crypto.randomBytes(16).toString('hex');
-    req.session.checkoutToken = newToken;
+    await pool.query('INSERT INTO idempotency_keys (user_id, token) VALUES ($1, $2)', [req.session.user.id, newToken]);
     
     res.render('checkout', { slots: validSlots, error: err.message, token: newToken });
   }

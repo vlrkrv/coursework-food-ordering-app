@@ -63,3 +63,9 @@ CREATE TABLE order_item_modifiers (
     modifier_id INTEGER REFERENCES modifiers(id),
     price DECIMAL(10, 2) NOT NULL CHECK (price >= 0)
 );
+CREATE TABLE idempotency_keys (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id),
+    token VARCHAR(255) UNIQUE NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
